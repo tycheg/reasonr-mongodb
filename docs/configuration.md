@@ -12,5 +12,6 @@ events: main
 |---|---|
 | `uri`, `uri_env` | The connection string (with `replicaSet`), or the environment variable that holds it |
 | `database` | The database; `reasonr` by default |
+| `plans` | Accepted and not applied yet: MongoDB builds every index as a B-tree, and `reasonrd check --plans` lists them |
 
 MongoDB has no notification hub of its own: the `memory` hub delivers only within one process, so with several instances serving clients use the `postgres` hub with its own `dsn`.

@@ -17,7 +17,7 @@ import (
 //	  main: { type: mongodb, uri: "mongodb://db:27017/?replicaSet=rs0", database: reasonr }
 func init() {
 	registry.RegisterStore("mongodb", func(n *port.Node, d registry.Deps) (any, error) {
-		if err := n.Only("type", "uri", "uri_env", "database"); err != nil {
+		if err := n.Only("type", "uri", "uri_env", "database", "plans"); err != nil {
 			return nil, err
 		}
 		uri, err := n.String("uri", "")
