@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -77,10 +78,10 @@ func (s *Store) Close() error {
 // Database returns the store's database.
 func (s *Store) Database() *mongo.Database { return s.db }
 
-// Capabilities: everything except full-text search; bytes compare for
-// equality only.
+// Capabilities: everything, word search by prefixes over a words array
+// included; bytes compare for equality only.
 func (s *Store) Capabilities() port.Capabilities {
-	return port.Capabilities{Transactions: true, Unique: true, Conds: port.AllConds, SortDesc: true, Pages: true, Scan: true, Personal: true,
+	return port.Capabilities{Transactions: true, Unique: true, Conds: port.AllConds | port.TextConds, SortDesc: true, Pages: true, Scan: true, Personal: true,
 		OpaqueBytes: true}
 }
 
@@ -121,6 +122,15 @@ func value(k port.ColumnKind, v port.Scalar) (any, error) {
 		if k == port.ColNumeric || k == port.ColNanos {
 			return bson.ParseDecimal128(x)
 		}
+		if k == port.ColWords {
+			// The words as an array: a multikey index answers a prefix of
+			// one of them (compiler plan 0026).
+			words := bson.A{}
+			for _, w := range strings.Fields(x) {
+				words = append(words, w)
+			}
+			return words, nil
+		}
 		return x, nil
 	case [16]byte:
 		return bson.Binary{Subtype: 0, Data: x[:]}, nil
@@ -147,6 +157,16 @@ func scalar(k port.ColumnKind, raw bson.RawValue) (port.Scalar, error) {
 		return raw.StringValue(), nil
 	case bson.TypeBoolean:
 		return raw.Boolean(), nil
+	case bson.TypeArray: // the words of a ColWords column
+		vals, err := raw.Array().Values()
+		if err != nil {
+			return nil, err
+		}
+		words := make([]string, 0, len(vals))
+		for _, w := range vals {
+			words = append(words, w.StringValue())
+		}
+		return strings.Join(words, " "), nil
 	case bson.TypeBinary:
 		_, data := raw.Binary()
 		if k == port.ColUUID {
@@ -357,6 +377,19 @@ func query(tenant port.Tenant, q *port.Query) (bson.D, error) {
 // condition translates a condition with the semantics of the engine's
 // matching: none equals only none, an order comparison with none is false.
 func condition(col string, kind port.ColumnKind, c port.Cond) (bson.D, error) {
+	if c.Op == port.OpMatches {
+		// Each word of the term begins a word of the column: an anchored
+		// regular expression over the words array uses its index.
+		and := bson.A{}
+		for _, w := range c.Values {
+			s, _ := w.(string)
+			and = append(and, bson.D{{Key: col, Value: bson.D{{Key: "$regex", Value: "^" + regexp.QuoteMeta(s)}}}})
+		}
+		if len(and) == 0 {
+			return bson.D{}, nil
+		}
+		return bson.D{{Key: "$and", Value: and}}, nil
+	}
 	if c.Op == port.OpIn {
 		var vals bson.A
 		for _, x := range c.Values {
